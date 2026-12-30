@@ -1,0 +1,90 @@
+name: Build cross toolchain
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gcc-cross:
+    name: Ubuntu ${{ matrix.ubuntu-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu-version: ['24.04', '26.04']
+    container:
+      image: ubuntu:${{ matrix.ubuntu-version }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      GCC_VERSION: '8'
+    steps:
+      - name: Install checkout prerequisites
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            autoconf automake bison build-essential flex \
+            libgmp-dev libmpc-dev libmpfr-dev \
+            python3 python3-mako texinfo wget xz-utils bzip2
+
+      - name: Build and install lha
+        run: |
+          git clone --depth 1 https://github.com/jca02266/lha.git /tmp/lha
+          cd /tmp/lha
+          autoreconf -is
+          ./configure --prefix=/usr/local
+          make -j"$(nproc)"
+          make install
+
+      - name: Check out toolchain sources
+        run: |
+          ./bin/gild checkout binutils 2.23.2
+          ./bin/gild checkout gcc "$GCC_VERSION"
+
+      - name: Build cross toolchain
+        shell: bash
+        run: |
+          set -o pipefail
+          export glibcxx_cv_PTHREAD_COND_CLOCKWAIT=no
+          make -C native-build gcc-cross -j"$(nproc)" 2>&1 | tee build.log
+
+      - name: Smoke-test newlib and clib2
+        run: |
+          export PATH="$GITHUB_WORKSPACE/root-cross/bin:$PATH"
+          printf 'int main(void) { return 0; }\n' > /tmp/hello.c
+          ppc-amigaos-gcc /tmp/hello.c -o /tmp/hello-newlib
+          ppc-amigaos-gcc -mcrt=clib2 /tmp/hello.c -o /tmp/hello-clib2
+
+      - name: Archive cross toolchain
+        run: tar -czf "root-cross-ubuntu-${{ matrix.ubuntu-version }}.tar.gz" root-cross
+
+      - name: Upload cross toolchain
+        uses: actions/upload-artifact@v4
+        with:
+          name: root-cross-ubuntu-${{ matrix.ubuntu-version }}
+          path: root-cross-ubuntu-${{ matrix.ubuntu-version }}.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-ubuntu-${{ matrix.ubuntu-version }}
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 14
